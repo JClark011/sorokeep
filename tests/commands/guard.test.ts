@@ -154,4 +154,61 @@ describe("Guard Command CLI", () => {
         await actionFn("VALID_ID", { targetTtl: "100000", threshold: "20000", keypair: "SCZZ" });
         expect(extensionLib.extendEntries).toHaveBeenCalled();
     });
+
+    // Acceptance Criteria 1: --auto-extend registers a policy in the database
+    it("--auto-extend registers an enabled extension policy", async () => {
+        // Valid Stellar test keypair (master seed for Test SDF Network)
+        const SECRET = "SDHOAMBNLGCE2MV5ZKIVZAQD3VCLGP53P3OBSBI6UN5L5XZI5TKHFQL4";
+        process.env["STELLAR_SECRET_KEY"] = SECRET;
+
+        vi.mocked(repos.getContract).mockReturnValue({ id: "CONTRACT1", network: "testnet", name: "TestContract" } as any);
+
+        await actionFn("CONTRACT1", {
+            targetTtl: "100000",
+            threshold: "20000",
+            autoExtend: true,
+            keypairEnv: "STELLAR_SECRET_KEY",
+        });
+
+        expect(repos.upsertExtensionPolicy).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({
+                contract_id: "CONTRACT1",
+                enabled: true,
+                target_ttl_ledgers: 100000,
+                extend_when_below_ledgers: 20000,
+                keypair_source: "env:STELLAR_SECRET_KEY",
+            })
+        );
+        expect(mockLog).toHaveBeenCalledWith(expect.stringContaining("Auto-extension enabled"));
+
+        delete process.env["STELLAR_SECRET_KEY"];
+    });
+
+    // Acceptance Criteria 2: Only public key is stored — secret key must NOT appear in the upsert call
+    it("saves only the public key (never the secret) when registering auto-extend policy", async () => {
+        const { Keypair } = await import("@stellar/stellar-sdk");
+        const SECRET = "SDHOAMBNLGCE2MV5ZKIVZAQD3VCLGP53P3OBSBI6UN5L5XZI5TKHFQL4";
+        const PUBLIC = Keypair.fromSecret(SECRET).publicKey();
+        process.env["STELLAR_SECRET_KEY"] = SECRET;
+
+        vi.mocked(repos.getContract).mockReturnValue({ id: "CONTRACT1", network: "testnet" } as any);
+
+        await actionFn("CONTRACT1", {
+            targetTtl: "100000",
+            threshold: "20000",
+            autoExtend: true,
+            keypairEnv: "STELLAR_SECRET_KEY",
+        });
+
+        const call = vi.mocked(repos.upsertExtensionPolicy).mock.calls[0];
+        const savedPolicy = call[1] as Record<string, unknown>;
+
+        // Public key must be stored
+        expect(savedPolicy.keypair_public).toBe(PUBLIC);
+        // Secret key must NOT appear anywhere in the saved record
+        expect(JSON.stringify(savedPolicy)).not.toContain(SECRET);
+
+        delete process.env["STELLAR_SECRET_KEY"];
+    });
 });
